@@ -158,4 +158,10 @@ class UriSpec extends ObjectBehavior
     {
         $this->__toString()->shouldBe($this->url);
     }
+
+    public function it_has_no_port_when_the_url_has_none()
+    {
+        $this->beConstructedWith('https://example.com/');
+        $this->getPort()->shouldBe(null);
+    }
 }

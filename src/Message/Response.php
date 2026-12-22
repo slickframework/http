@@ -107,8 +107,8 @@ class Response extends Message implements ResponseInterface
     {
         (new HttpCodes())->check($status);
         $this->status = $status;
-        if ($reasonPhrase === '') {
-            $this->reasonPhrase = (new HttpCodes())->reasonPhraseFor($this->status);
-        }
+        $this->reasonPhrase = $reasonPhrase !== ''
+            ? $reasonPhrase
+            : (new HttpCodes())->reasonPhraseFor($this->status);
     }
 }

@@ -90,4 +90,28 @@ class RequestSpec extends ObjectBehavior
 
         $request->getUri()->shouldBe($uri);
     }
+
+    public function it_changes_the_target_with_the_uri()
+    {
+        $this->withUri(new Uri('https://example.org/other?a=b'))->getRequestTarget()->shouldBe('/other?a=b');
+    }
+
+    public function it_keeps_an_explicit_target_when_the_uri_changes()
+    {
+        $request = $this->withRequestTarget('/explicit');
+        $request->withUri(new Uri('https://example.org/other'))->getRequestTarget()->shouldBe('/explicit');
+    }
+
+    public function it_has_the_port_in_the_host_header()
+    {
+        $request = $this->withUri(new Uri('http://example.org:8180/'));
+        $request->getHeaderLine('Host')->shouldBe('example.org:8180');
+        $request->withUri(new Uri('http://example.org:80/'))->getHeaderLine('Host')->shouldBe('example.org');
+    }
+
+    public function it_keeps_double_slashes_in_the_query()
+    {
+        $this->withUri(new Uri('https://example.org//a?next=http://b.c/d'))
+            ->getRequestTarget()->shouldBe('/a?next=http://b.c/d');
+    }
 }
