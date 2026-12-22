@@ -40,6 +40,11 @@ class Request extends Message implements RequestInterface
     private ?UriInterface $uri = null;
 
     /**
+     * @var bool Whether the target comes from the URI, and therefore changes with it
+     */
+    private bool $targetFromUri = false;
+
+    /**
      * Creates an HTTP Request message
      *
      * @param string $method
@@ -58,6 +63,7 @@ class Request extends Message implements RequestInterface
         parent::__construct($body->getContents());
         $this->method = $method;
 
+        $this->targetFromUri = $target instanceof UriInterface;
         $this->target = $target instanceof UriInterface
             ? $this->setUri($target)
             : $target;
@@ -96,6 +102,7 @@ class Request extends Message implements RequestInterface
     {
         $message = clone $this;
         $message->target = $requestTarget;
+        $message->targetFromUri = false;
         return $message;
     }
 
@@ -159,7 +166,10 @@ class Request extends Message implements RequestInterface
     public function withUri(UriInterface $uri, bool $preserveHost = false): RequestInterface
     {
         $message = clone $this;
-        $message->setUri($uri, $preserveHost);
+        $target = $message->setUri($uri, $preserveHost);
+        if ($message->targetFromUri) {
+            $message->target = $target;
+        }
         return $message;
     }
 
@@ -174,7 +184,8 @@ class Request extends Message implements RequestInterface
     {
         if (! $preserveHost && $uri->getHost() !== '') {
             $key = $this->headerKey('Host');
-            $this->headers[$key] = [$uri->getHost()];
+            $port = $uri->getPort() ? ":{$uri->getPort()}" : '';
+            $this->headers[$key] = [$uri->getHost().$port];
         }
 
         $this->uri = $uri;
@@ -188,13 +199,13 @@ class Request extends Message implements RequestInterface
      */
     private function getTargetFromUri(): string
     {
-        $target  = "/{$this->uri->getPath()}";
+        $target  = (string) preg_replace('#/{2,}#', '/', "/{$this->uri->getPath()}");
         $target .= $this->uri->getQuery() !== ''
             ? "?{$this->uri->getQuery()}"
             : '';
         $target .= $this->uri->getFragment() !== ''
             ? "#{$this->uri->getFragment()}"
             : '';
-        return str_replace('//', '/', $target);
+        return $target;
     }
 }

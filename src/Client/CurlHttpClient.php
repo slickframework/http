@@ -15,6 +15,7 @@ use CurlHandle;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\UriInterface;
 use Slick\Http\Client\Exception\NetworkException;
 use Slick\Http\Client\Exception\RequestException;
 use Slick\Http\Message\Response;
@@ -37,22 +38,51 @@ final class CurlHttpClient implements ClientInterface
      */
     private ?HttpClientAuthentication $auth = null;
 
+    private const CONNECT_TIMEOUT = 10;
+    private const TIMEOUT = 30;
+
     /**
-     * @var array<int, int|string|list<non-falsy-string>|non-falsy-string|true>
+     * Failures of the connection itself, for which PSR-18 has a specific exception
+     */
+    private const NETWORK_ERRORS = [
+        CURLE_COULDNT_RESOLVE_PROXY,
+        CURLE_COULDNT_RESOLVE_HOST,
+        CURLE_COULDNT_CONNECT,
+        CURLE_PARTIAL_FILE,
+        CURLE_OPERATION_TIMEOUTED,
+        CURLE_SSL_CONNECT_ERROR,
+        CURLE_GOT_NOTHING,
+        CURLE_SEND_ERROR,
+        CURLE_RECV_ERROR,
+        60, // CURLE_PEER_FAILED_VERIFICATION, which PHP has no constant for
+    ];
+
+    /**
+     * Methods that have a body by definition: an empty one is sent as "Content-Length: 0"
+     */
+    private const METHODS_WITH_BODY = ['POST', 'PUT', 'PATCH'];
+
+    /**
+     * @var array<int, mixed>
      */
     private array $options = [
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_HEADER => true
+        CURLOPT_HEADER => true,
+        CURLOPT_CONNECTTIMEOUT => self::CONNECT_TIMEOUT,
+        CURLOPT_TIMEOUT => self::TIMEOUT
     ];
 
-    private mixed $handler = null;
+    private CurlHandle $handler;
 
     /**
      * Creates a CURL HTTP Client
      *
+     * By default, it waits 10 seconds for the connection and 30 seconds for the whole
+     * request. Use the options CURLOPT_CONNECTTIMEOUT and CURLOPT_TIMEOUT to change it.
+     *
      * @param Uri|null                      $url
      * @param HttpClientAuthentication|null $auth
-     * @param array<int, int|list<non-falsy-string>|string|true> $options
+     * @param array<int, mixed> $options
      */
     public function __construct(
         ?Uri $url = null,
@@ -73,100 +103,117 @@ final class CurlHttpClient implements ClientInterface
      */
     public function sendRequest(RequestInterface $request): ResponseInterface
     {
-        $this->prepare($request);
+        $options = $this->optionsFor($request);
+
+        // Clears the options of the previous request, but keeps its connection open for reuse.
+        curl_reset($this->handler);
+        curl_setopt_array($this->handler, $options);
+
         $result = curl_exec($this->handler);
         $errno = curl_errno($this->handler);
 
-        switch ($errno) {
-            case CURLE_OK:
-                // All OK, no actions needed.
-                break;
-            case CURLE_COULDNT_RESOLVE_PROXY:
-            case CURLE_COULDNT_RESOLVE_HOST:
-            case CURLE_COULDNT_CONNECT:
-            case CURLE_OPERATION_TIMEOUTED:
-            case CURLE_SSL_CONNECT_ERROR:
-                throw new NetworkException($request, curl_error($this->handler));
-            default:
-                throw new RequestException($request, curl_error($this->handler));
+        if ($errno !== CURLE_OK) {
+            $message = curl_error($this->handler);
+            throw \in_array($errno, self::NETWORK_ERRORS, true)
+                ? new NetworkException($request, $message, $errno)
+                : new RequestException($request, $message, $errno);
         }
 
         return $this->createResponse(\is_string($result) ? $result : '');
     }
 
     /**
-     * Prepares the cURL handler options
+     * The cURL options to send the request
      *
      * @param RequestInterface $request
+     *
+     * @return array<int, mixed>
      */
-    private function prepare(RequestInterface $request): void
+    private function optionsFor(RequestInterface $request): array
     {
-        if ($this->handler) {
-            $this->reset($this->handler);
+        $method = $request->getMethod();
+        $body = (string) $request->getBody();
+        $hasBody = $body !== '' || \in_array($method, self::METHODS_WITH_BODY, true);
+
+        $options = $this->options;
+        $options[CURLOPT_URL] = $this->urlFor($request);
+        $options[CURLOPT_CUSTOMREQUEST] = $method;
+        $options[CURLOPT_HTTPHEADER] = $this->headersFor($request, $hasBody);
+
+        if ($hasBody) {
+            $options[CURLOPT_POSTFIELDS] = $body;
         }
-        $this->setUrl($request);
-        $this->options[CURLOPT_CUSTOMREQUEST] = $request->getMethod();
-        $this->setHeaders($request);
-        $this->options[CURLOPT_POSTFIELDS] = (string) $request->getBody();
+
+        if ($method === 'HEAD') {
+            $options[CURLOPT_NOBODY] = true;
+        }
 
         if ($this->auth instanceof HttpClientAuthentication) {
-            $this->options[CURLOPT_USERPWD] = "{$this->auth->username()}:{$this->auth->password()}";
-            $this->options[CURLOPT_HTTPAUTH] = $this->auth->type();
+            $options[CURLOPT_USERPWD] = "{$this->auth->username()}:{$this->auth->password()}";
+            $options[CURLOPT_HTTPAUTH] = $this->auth->type();
         }
 
-        curl_setopt_array($this->handler, $this->options);
+        return $options;
     }
 
     /**
-     * Sets the URL for cURL to use
+     * The URL for cURL to use: the request target, on the client's base URL or the request URI
      *
      * @param RequestInterface $request
+     *
+     * @return string
      */
-    private function setUrl(RequestInterface $request): void
+    private function urlFor(RequestInterface $request): string
     {
         $target = $request->getRequestTarget();
-        /** @var array{scheme?: string, host?: string, port?: int<0, 65535>, user?: string, pass?: string,
-         *     path?: string, query?: string, fragment?: string}|false $parts */
-        $parts = parse_url($target);
+        $isAbsolute = preg_match('#^https?://[^/?\#]+#i', $target, $matches) === 1;
 
-        $uri = $this->url instanceof Uri
-            ? $this->url
-            : $request->getUri();
-
-        if (\is_array($parts)) {
-            $uri = \array_key_exists('path', $parts) ? $uri->withPath($parts['path']) : $uri;
-            $uri =  \array_key_exists('query', $parts)
-                ? $uri->withQuery($parts['query'])
-                : $uri;
+        if ($isAbsolute && !$this->url instanceof Uri) {
+            return $target;
         }
 
+        /** @var UriInterface $uri */
+        $uri = $this->url instanceof Uri ? $this->url : $request->getUri();
+        $target = $isAbsolute ? substr($target, \strlen($matches[0])) : $target;
 
-        $this->options[CURLOPT_URL] = (string) $uri;
+        $parts = explode('?', explode('#', $target, 2)[0], 2);
+        $uri = $parts[0] !== '' ? $uri->withPath($parts[0]) : $uri;
+
+        return (string) (isset($parts[1]) ? $uri->withQuery($parts[1]) : $uri);
     }
 
     /**
-     * Sets the headers from the request
+     * The header lines for cURL to send
      *
      * @param RequestInterface $request
+     * @param bool $hasBody
+     *
+     * @return list<string>
      */
-    private function setHeaders(RequestInterface $request): void
+    private function headersFor(RequestInterface $request, bool $hasBody): array
     {
         $headers = [];
+        $hasContentType = false;
         foreach ($request->getHeaders() as $header => $values) {
-            $headers[] = "$header: ".implode('; ', $values);
-        }
-        $this->options[CURLOPT_HTTPHEADER] = $headers;
-    }
+            $isContentType = strcasecmp((string) $header, 'Content-Type') === 0;
+            $hasContentType = $hasContentType || $isContentType;
 
-    /**
-     * Resets the cURL handler
-     *
-     * @param resource $handler
-     * @param-out CurlHandle|false $handler
-     */
-    private function reset(&$handler): void
-    {
-        $handler = curl_init();
+            // Content-Type has a single value: its other entries are parameters, like the charset.
+            $value = implode($isContentType ? '; ' : ', ', $values);
+            if (preg_match('/[\r\n\0]/', $header.$value) === 1) {
+                throw new RequestException($request, "The \"$header\" header has invalid characters.");
+            }
+
+            // This is how cURL sends a header without a value; "Name:" would remove it.
+            $headers[] = $value === '' ? "$header;" : "$header: $value";
+        }
+
+        if ($hasBody && !$hasContentType) {
+            // Stops cURL from adding "application/x-www-form-urlencoded".
+            $headers[] = 'Content-Type:';
+        }
+
+        return $headers;
     }
 
     /**
@@ -174,61 +221,38 @@ final class CurlHttpClient implements ClientInterface
      *
      * @param string $result
      *
-     * @return Response
+     * @return ResponseInterface
      */
-    private function createResponse(string $result): Response
-    {
-        $status = curl_getinfo($this->handler, CURLINFO_HTTP_CODE);
-        list($header, $body) = $this->splitHeaderFromBody($result);
-        return new Response($status, trim($body), $this->parseHeaders($header));
-    }
-
-    /**
-     * Splits the cURL execution result into header and body
-     *
-     * @param string $result
-     *
-     * @return array{0: string, 1: string}
-     */
-    private function splitHeaderFromBody(string $result): array
+    private function createResponse(string $result): ResponseInterface
     {
         $headerSize = curl_getinfo($this->handler, CURLINFO_HEADER_SIZE);
 
-        $header = substr($result, 0, $headerSize);
-        $body = substr($result, $headerSize);
+        // Interim responses (1xx), proxies and authentication add blocks before the final one.
+        $blocks = preg_split('/\r?\n\r?\n/', trim(substr($result, 0, $headerSize))) ?: [''];
+        $lines = preg_split('/\r?\n/', (string) end($blocks)) ?: [];
 
-        return [trim($header), trim($body)];
-    }
+        $response = new Response(
+            curl_getinfo($this->handler, CURLINFO_HTTP_CODE),
+            substr($result, $headerSize)
+        );
 
-    /**
-     * Parses the HTTP message headers from header part
-     *
-     * @param string $header
-     *
-     * @return array<string>
-     */
-    private function parseHeaders(string $header): array
-    {
-        $lines = explode("\n", $header);
-        $headers = [];
+        if (preg_match('#^HTTP/(\S+) \d{3}(?: (.*))?$#', trim($lines[0] ?? ''), $matches) === 1) {
+            $response = $response
+                ->withStatus($response->getStatusCode(), trim($matches[2] ?? ''))
+                ->withProtocolVersion($matches[1]);
+        }
+
         foreach ($lines as $line) {
-            if (!str_contains($line, ':')) {
-                continue;
+            $header = explode(':', $line, 2);
+            if (\count($header) === 2) {
+                $response = $response->withAddedHeader(trim($header[0]), trim($header[1]));
             }
-
-            $middle = explode(":", $line);
-            $headers[trim($middle[0])] = trim($middle[1]);
         }
-        return $headers;
-    }
 
-    /**
-     * Close the cURL handler on destruct
-     */
-    public function __destruct()
-    {
-        if ($this->handler) {
-            curl_close($this->handler);
-        }
+        // So that getContents() returns the body, instead of what is left after its end.
+        $response->getBody()->rewind();
+
+        /** @var ResponseInterface $response */
+        return $response;
     }
 }

@@ -29,6 +29,22 @@ Content-Length: 12
 Hello world!
 EOM;
 
+    /**
+     * Restores the default state, optionally with another raw response
+     */
+    public static function reset(string $header = '', string $body = '', int $status = 200): void
+    {
+        self::$options = [];
+        self::$error = 0;
+        self::$message = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nHello world!";
+        if ($header !== '') {
+            self::$message = $header.$body;
+        }
+        self::$properties = [
+            CURLINFO_HEADER_SIZE => strlen($header !== '' ? $header : self::$message) - ($header !== '' ? 0 : 12),
+            CURLINFO_HTTP_CODE => $status
+        ];
+    }
 }
 
 function curl_setopt_array($resource, array $options = [])
