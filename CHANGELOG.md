@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 [Unreleased]
 
+## [v4.1.0] - 2026-12-22
+### Added
+- [PSR-17 HTTP Factories](https://www.php-fig.org/psr/psr-17/): `HttpFactory` creates every
+  message of this package
+- `Server\Request` has a `$serverParams` argument, to create a message without reading PHP's
+  super-globals
+- `UploadedFile::fromStream()` and `ResourceStream`
+- `CurlHttpClient` exceptions have the cURL error code
+- `CurlHttpClient` accepts an absolute URL as the request target when it has no base URL
+### Changed
+- `CurlHttpClient` has default timeouts: 10 seconds to connect and 30 for the whole request.
+  Set `CURLOPT_CONNECTTIMEOUT` and `CURLOPT_TIMEOUT` to change them
+- `CurlHttpClient` reuses the connection between requests
+- `CurlHttpClient` no longer sends `Content-Type: application/x-www-form-urlencoded` when the
+  request has no content type, nor a body in requests that have none
+- Dropped connections, incomplete responses and invalid TLS certificates are now a
+  `NetworkException` instead of a `RequestException`
+- Values of a request header are separated by commas, except in `Content-Type`
+### Fixes
+- Response header values were cut at the first colon (`Location`, `Date`)
+- Only the last value of a repeated response header was kept (`Set-Cookie`)
+- Headers of interim responses (1xx) were mixed with the ones of the final response
+- Whitespace around the response body was removed
+- `getBody()->getContents()` returned an empty string for a new response
+- The reason phrase and protocol version of the response were ignored
+- `HEAD` requests waited for a body until the connection timed out
+- Request headers without a value were not sent
+- Request headers with line breaks are refused, to prevent header injection
+- `Request` did not add the port of the URI to the `Host` header
+- `Request::withUri()` did not change the request target taken from the previous URI
+- `Request` changed `//` to `/` in the query string
+- `Uri::getPort()` returned 0 instead of null when the URL has no port
+- `Server\Request::getParsedBody()` failed with a `TypeError` for an unknown content type
+- `Response::withStatus()` ignored the given reason phrase
+- `curl_close()` deprecation on PHP 8.5
+
 ## [v4.0.2] - 2025-12-22
 ### Added
 - `UrlEncodedParser` is used to parse multipart/form-data
@@ -90,7 +126,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Added
 - Initial release
 
-[Unreleased]: https://github.com/slickframework/http/compare/v4.0.2...HEAD
+[Unreleased]: https://github.com/slickframework/http/compare/v4.1.0...HEAD
+[v4.1.0]: https://github.com/slickframework/http/compare/v4.0.2...v4.1.0
 [v4.0.2]: https://github.com/slickframework/http/compare/v4.0.0...v4.0.2
 [v4.0.0]: https://github.com/slickframework/http/compare/v3.0.3...v4.0.0
 [v3.0.3]: https://github.com/slickframework/http/compare/v3.0.2...v3.0.3

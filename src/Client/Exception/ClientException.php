@@ -32,10 +32,11 @@ abstract class ClientException extends Exception implements ClientExceptionInter
      *
      * @param RequestInterface $request
      * @param string $message
+     * @param int $code The cURL error code, when there is one
      */
-    public function __construct(RequestInterface $request, string $message = "")
+    public function __construct(RequestInterface $request, string $message = "", int $code = 0)
     {
-        parent::__construct($message);
+        parent::__construct($message, $code);
         $this->request = $request;
     }
 

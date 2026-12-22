@@ -54,4 +54,9 @@ class ResponseSpec extends ObjectBehavior
         $response->shouldHaveType(Response::class);
         $response->getReasonPhrase()->shouldBe('Created');
     }
+
+    public function it_can_create_a_response_with_a_custom_reason_phrase()
+    {
+        $this->withStatus(409, 'User exists')->getReasonPhrase()->shouldBe('User exists');
+    }
 }

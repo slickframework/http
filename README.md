@@ -1,216 +1,216 @@
 # Slick HTTP
 
 [![Latest Version on Packagist][ico-version]][link-packagist]
-[![Software License][ico-license]](LICENSE.md)
+[![Software License][ico-license]](LICENSE)
 [![Quality Score][ico-code-quality]][link-code-quality]
 [![Total Downloads][ico-downloads]][link-downloads]
 
+`slick/http` is a set of small, independent HTTP building blocks for PHP, based on the PHP-FIG standards.
+Use only the parts you need, together with any other library that follows the same standards.
 
-`slick/http` provides a complete implementation of PSR-7 (HTTP Message Interface) and PSR-18 (HTTP Client Interface), enabling developers to
-work seamlessly with HTTP messages and clients in a standardized way. By adhering to these PSR standards, the library ensures interoperability
-with other libraries and frameworks that follow the same specifications, promoting code reusability and consistency across projects. In
-addition, the library includes an HTTP server that functions as a middleware runner, allowing you to pass a collection of middleware objects
-to the server, which are called in sequence to compose a response for the current server request. This middleware approach provides a flexible,
-modular way to handle HTTP requests, enhancing the scalability and maintainability of your PHP applications.
+| Component | Standard | Main classes |
+|---|---|---|
+| [HTTP messages](#http-messages) | [PSR-7](https://www.php-fig.org/psr/psr-7/) | `Message\Request`, `Message\Response`, `Message\Uri`, `Message\Server\Request` |
+| [Factories](#factories) | [PSR-17](https://www.php-fig.org/psr/psr-17/) | `Message\HttpFactory` |
+| [HTTP client](#http-client) | [PSR-18](https://www.php-fig.org/psr/psr-18/) | `Client\CurlHttpClient` |
+| [Middleware](#middleware) | [PSR-15](https://www.php-fig.org/psr/psr-15/) | `Server\MiddlewareStack` |
+| [Session](#session) | | `Session` |
 
-This package is compliant with PSR-2 code standards and PSR-4 autoload standards. It
-also applies the [semantic version 2.0.0](http://semver.org) specification.
+All the classes are in the `Slick\Http` namespace. The package follows
+[semantic versioning](http://semver.org).
 
 ## Install
 
-Via Composer
+It requires PHP 8.2 or later, with the `curl` and `json` extensions.
 
 ``` bash
 $ composer require slick/http
 ```
 
-## Usage
+## HTTP messages
 
-### Server Request Message
+### The current request
 
-This is an handy way to have a HTTP request message that has all necessary information that was sent by
-the client to the server.
+`Slick\Http\Message\Server\Request` reads the request that PHP received: method, URI, headers, cookies,
+query string, uploaded files and body.
 
-Its very simple to get this:
 ``` php
 use Slick\Http\Message\Server\Request;
 
 $request = new Request();
+
+$request->getMethod();                   // "POST"
+$request->getHeaderLine('Content-Type'); // "application/json"
+$request->getQueryParams();              // ['page' => '2']
+$request->getParsedBody()->name;         // "Ana"
 ```
 
-The ``$request`` encapsulates all data as it has arrived at the
-application from the CGI and/or PHP environment, including:
- - The values represented in $_SERVER.
- - Any cookies provided (generally via $_COOKIE)
- - Query string arguments (generally via $_GET, or as parsed via parse_str())
- - Upload files, if any (as represented by $_FILES)
- - Deserialized body parameters (generally from $_POST)
+`getParsedBody()` returns an object for JSON objects and XML, and an array for URL-encoded and multipart
+forms. It returns `null` for any other content type; use `getBody()` to read those.
 
-Consider the following message:
-``` txt
-POST /path?_goto=home HTTP/1.1
-Host: www.example.org
-Content-Type: application/x-www-form-urlencoded; charset=utf-8
-Content-Lenght: 5
-Authorization: Bearer PAOIPOI-ASD9POKQWEL-KQWELKAD==
-
-foo=bar&bar=baz
-
-```
-Now lest retrieve its information using the ``$request`` object:
+### Responses
 
 ``` php
-echo $request->getHeaderLine('Authorization');  // will print "Bearer PAOIPOI-ASD9POKQWEL-KQWELKAD=="
-
-print_r($request->getParsedBody());
-# Array (
-#   [foo] => bar,
-#   [bar] => baz
-#)
-
-print_r($request->getQueryParam());
-# Array (
-#   [_goto] => home
-#)
-```
-
-
-### HTTP Server
-
-The HTTP server is a middleware runner. You can pass a collection of middleware objects
-to the server and they all will be called in their sequence in order to compose a
-response for current server request.
-
-Lets create a simple web application that will print out a greeting to a query parameter
-named 'name'. Lets first create our middleware classes:
-
-```php
-use Psr\Http\Server\MiddlewareInterface;
-use Interop\Http\Server\RequestHandlerInterface;
-
-class Greeting implements MiddlewareInterface
-{
-  
-    public function process(ServerRequestInterface $request, RequestHandlerInterface $handler)
-    {
-        $params = $request->getQueryParams();
-        $request = (isset($params['name'])
-            ? $request->withAttribute('greeting', "Hello, {$params['name']}!")
-            : $request;
-        
-        $response = $handler->handle($request);
-        return $response;
-    }
-}
-```
-This middleware retrieves the query parameter with name and add an attribute to the
-request object passed to the next middleware in the stack. Lets create our printer:
-
-```php
-use Psr\Http\Server\MiddlewareInterface;
-use Interop\Http\Server\RequestHandlerInterface;
-
-class Printer implements MiddlewateInterface
-{
-  
-    public function process(ServerRequestInterface $request, RequestHandlerInterface $handler)
-    {
-      $greeting = $request->getAttribute('greeting', false);
-      $text = $greeting ?: 'Hi!';
-      
-      $response = $handler->handle($request);
-      
-      $response->getBody()->write($text);
-      
-      return $response;
-    }
-}
-```
-
-Now lets create our main server application:
-
-```php
-use Slick\Http\Server\MiddlewareStack;
 use Slick\Http\Message\Response;
-use Slick\Http\Message\Server\Request;
 
-$stack = (new MiddlewareStack())
-    ->push(new Greeting())
-    ->push(new Printer())
-    ->push(function () { return new Response(200); }); // Order matters!
-
-$response = $stack->process(new Request);
-
-// Emit headers iteratively:
-foreach ($response->getHeaders() as $name => $values) {
-    header(sprintf('%s: %s', $name, implode(', ', $value)), false);
-}
-
-// Print out the message body
-echo $response->getBody();
-
+$response = new Response(200, '{"name":"Ana"}', ['Content-Type' => 'application/json']);
 ```
 
-### HTTP Client
-
-Working with HTTP requests (as a client) is one of the most common tasks nowadays. Almost every application
-need to retrieve data from a web service or API and therefore an HTTP client is a must have.
-
-``Slick\Http\Client\CurlHttpClient`` implments [PSR-18 HTTP Client](https://www.php-fig.org/psr/psr-18/) 
+As in any PSR-7 implementation, the `with...()` methods return a changed copy of the message:
 
 ``` php
-public function sendRequest(RequestInterface $request): ResponseInterface;
+$response = $response->withStatus(201)->withHeader('Location', '/users/1');
 ```
 
-It depends on PHP's ``cURL`` extension to connect and make HTTP requests.
-Lets see an example:
+## Factories
+
+`Slick\Http\Message\HttpFactory` implements all the PSR-17 factories. With it, your code can depend only
+on the PSR interfaces, and never on this package:
 
 ``` php
-use Psr\Http\Message\ResponseInterface;
+use Slick\Http\Message\HttpFactory;
+
+$factory = new HttpFactory();
+
+$request = $factory->createRequest('POST', 'https://api.example.com/users')
+    ->withHeader('Content-Type', 'application/json')
+    ->withBody($factory->createStream('{"name":"Ana"}'));
+```
+
+`createServerRequest()` uses only the values it is given, which is useful in tests. To read the current
+PHP request, use `Slick\Http\Message\Server\Request`.
+
+## HTTP client
+
+`Slick\Http\Client\CurlHttpClient` is a PSR-18 client that uses cURL:
+
+``` php
 use Slick\Http\Client\CurlHttpClient;
-use Slick\Http\Message\Request;
-use Slick\Http\Message\Uri;
 
-$request = new Request('GET', new Uri('https://example.com'));
 $client = new CurlHttpClient();
 
 $response = $client->sendRequest($request);
 
-$data = json_decode($response->getBody()->getContents());
-
+$response->getStatusCode();                  // 201
+$response->getHeaderLine('Location');        // "https://api.example.com/users/1"
+$response->getBody()->getContents();         // the response body
 ```
 
-### Session
+One client can send many requests, and reuses the connection between them. Redirects are not followed.
 
-`Slick\Http\Session` has a very simple and ease implementation. By default it will use the
-PHP session handling and it comes with a simple factory that you can use to create it:
+### Timeouts and other options
 
-```php
+By default, the client waits 10 seconds for the connection and 30 seconds for the whole request. The
+`options` argument accepts any [cURL option](https://www.php.net/manual/en/curl.constants.php):
+
+``` php
+$client = new CurlHttpClient(options: [
+    CURLOPT_CONNECTTIMEOUT => 2,
+    CURLOPT_TIMEOUT => 5,
+]);
+```
+
+### Base URL and authentication
+
+With a base URL, requests need only a path. The path of the request replaces the one of the base URL.
+
+``` php
+use Slick\Http\Client\HttpClientAuthentication;
+use Slick\Http\Message\Request;
+use Slick\Http\Message\Uri;
+
+$client = new CurlHttpClient(
+    new Uri('https://api.example.com'),
+    new HttpClientAuthentication('user', 'secret', HttpClientAuthentication::AUTH_BASIC)
+);
+
+$response = $client->sendRequest(new Request('GET', '/users?page=2'));
+```
+
+### Errors
+
+A response with an error status (4xx or 5xx) is returned like any other: check its status code. An
+exception is thrown only when there is no response. Its code is the cURL error number.
+
+``` php
+use Psr\Http\Client\ClientExceptionInterface;
+use Psr\Http\Client\NetworkExceptionInterface;
+
+try {
+    $response = $client->sendRequest($request);
+} catch (NetworkExceptionInterface $error) {
+    // The connection failed, was dropped or timed out. The server may still have received the request.
+} catch (ClientExceptionInterface $error) {
+    // The request could not be sent.
+}
+```
+
+## Middleware
+
+`Slick\Http\Server\MiddlewareStack` runs a request through a list of PSR-15 middlewares, in order, until
+one of them returns a response. A middleware can also be a callable.
+
+``` php
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Server\MiddlewareInterface;
+use Psr\Http\Server\RequestHandlerInterface;
+use Slick\Http\Message\Response;
+use Slick\Http\Message\Server\Request;
+use Slick\Http\Server\MiddlewareStack;
+
+class PoweredBy implements MiddlewareInterface
+{
+    public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
+    {
+        return $handler->handle($request)->withHeader('X-Powered-By', 'Slick');
+    }
+}
+
+$stack = new MiddlewareStack([
+    new PoweredBy(),
+    function (ServerRequestInterface $request) {
+        $name = $request->getQueryParams()['name'] ?? 'world';
+        return new Response(200, "Hello, $name!", ['Content-Type' => 'text/plain']);
+    },
+]);
+
+$response = $stack->process(new Request());
+```
+
+The package does not send the response to the browser, but it takes only a few lines:
+
+``` php
+http_response_code($response->getStatusCode());
+foreach ($response->getHeaders() as $name => $values) {
+    foreach ($values as $value) {
+        header("$name: $value", false);
+    }
+}
+
+echo $response->getBody();
+```
+
+## Session
+
+`Slick\Http\Session` creates a session driver. The default one uses PHP's sessions:
+
+``` php
 use Slick\Http\Session;
 
 $session = Session::create();
-```
-##### Write session data
-```php
+
 $session->set('foo', 'bar');
-```
-
-##### Read session data
-```php
-$session->read('foo', null); // if foo is not found the default (null) will be returned.
-```
-
-##### Deleting session data
-```php
+$session->get('foo');             // "bar"
+$session->get('other', 'none');   // "none", the default value
 $session->erase('foo');
 ```
 
-You can create your own session drivers if you need to encrypt you data or change the save
-handler to save in a database by simply implementing the `Slick\Http\Session\SessionDriverInterface`.
-It also comes with a `Slick\Http\Session\Driver\AbstractDriver` class that has all the basic
-operations of the interface already implemented.
+To store the data elsewhere, or to encrypt it, implement `Slick\Http\Session\SessionDriverInterface`.
+`Slick\Http\Session\Driver\AbstractDriver` already has the basic operations.
 
-Please check [documentation site](https://http.slick-framework.com) for a complete reference. 
+`Slick\Http\Server\Middleware\SessionMiddleware` adds the session to the request, as the attribute
+`sessionDriver`.
 
 ## Change log
 
@@ -251,4 +251,3 @@ The MIT License (MIT). Please see [License File](LICENSE) for more information.
 [link-code-quality]: https://scrutinizer-ci.com/g/slickframework/http
 [link-downloads]: https://packagist.org/packages/slickframework/http
 [link-contributors]: https://github.com/slickframework/http/graphs/contributors
-
