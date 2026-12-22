@@ -52,7 +52,7 @@ final class UploadedFile implements UploadedFileInterface
     /**
      * @var string
      */
-    private string $tmpFile;
+    private ?string $tmpFile = null;
 
     /**
      * @var bool
@@ -84,6 +84,47 @@ final class UploadedFile implements UploadedFileInterface
         $uploadedFile->clientName = $fileUploadData['name'];
         $uploadedFile->mediaType = $fileUploadData['type'];
         $uploadedFile->tmpFile = $fileUploadData['tmp_name'];
+
+        return $uploadedFile;
+    }
+
+    /**
+     * Creates an uploaded file from a stream
+     *
+     * It does not have to come from an HTTP upload: moveTo() writes the stream to the target.
+     *
+     * @param StreamInterface $stream
+     * @param int|null $size The size in bytes; taken from the stream when null
+     * @param int $error One of PHP's UPLOAD_ERR_XXX constants
+     * @param string|null $clientName
+     * @param string|null $mediaType
+     *
+     * @return UploadedFile
+     *
+     * @throws InvalidArgumentException if the stream is not readable
+     */
+    public static function fromStream(
+        StreamInterface $stream,
+        ?int $size = null,
+        int $error = \UPLOAD_ERR_OK,
+        ?string $clientName = null,
+        ?string $mediaType = null
+    ): UploadedFile {
+        if ($error === \UPLOAD_ERR_OK && !$stream->isReadable()) {
+            throw new InvalidArgumentException(
+                "Cannot create uploaded file: the stream is not readable."
+            );
+        }
+
+        $uploadedFile = new UploadedFile($stream);
+        $uploadedFile->size = $size ?? $stream->getSize() ?? 0;
+        $uploadedFile->error = $error;
+        $uploadedFile->clientName = $clientName;
+        $uploadedFile->mediaType = $mediaType;
+
+        if ($error !== \UPLOAD_ERR_OK) {
+            $uploadedFile->stream = null;
+        }
 
         return $uploadedFile;
     }
@@ -185,7 +226,13 @@ final class UploadedFile implements UploadedFileInterface
     {
         $this->checkMoved();
         $this->checkTargetDirExists($targetPath);
-        $this->checkUpload();
+
+        if ($this->tmpFile === null) {
+            $this->writeStreamTo($targetPath);
+            return;
+        }
+
+        $this->checkUpload($this->tmpFile);
 
         $exception = null;
         set_error_handler(function (int $number, string $error) use (&$exception): bool {
@@ -202,6 +249,37 @@ final class UploadedFile implements UploadedFileInterface
             throw $exception;
         }
 
+        $this->stream = null;
+        $this->moved = true;
+    }
+
+    /**
+     * Writes the stream to the target path
+     *
+     * @param string $targetPath
+     */
+    private function writeStreamTo(string $targetPath): void
+    {
+        $source = $this->getStream();
+        $target = @fopen($targetPath, 'wb');
+        if ($target === false) {
+            throw new RuntimeException("Cannot move uploaded file: could not write to the target.");
+        }
+
+        if ($source->isSeekable()) {
+            $source->rewind();
+        }
+
+        while (!$source->eof()) {
+            $chunk = $source->read(8192);
+            if (fwrite($target, $chunk) !== \strlen($chunk)) {
+                fclose($target);
+                throw new RuntimeException("Cannot move uploaded file: could not write to the target.");
+            }
+        }
+
+        fclose($target);
+        $source->close();
         $this->stream = null;
         $this->moved = true;
     }
@@ -234,10 +312,12 @@ final class UploadedFile implements UploadedFileInterface
 
     /**
      * Checks if upload was successful
+     *
+     * @param string $tmpFile
      */
-    private function checkUpload(): void
+    private function checkUpload(string $tmpFile): void
     {
-        if (!is_uploaded_file($this->tmpFile)) {
+        if (!is_uploaded_file($tmpFile)) {
             throw new RuntimeException(
                 "Cannot move uploaded file: the client file was not uploaded."
             );

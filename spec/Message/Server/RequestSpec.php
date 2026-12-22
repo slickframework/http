@@ -144,4 +144,10 @@ class RequestSpec extends ObjectBehavior
         $request->shouldBeAnInstanceOf(Request::class);
         $request->getAttribute('test', false)->shouldBe(false);
     }
+
+    public function it_has_no_parsed_body_for_an_unknown_content_type()
+    {
+        $this->beConstructedWith('POST', '/', 'Hello', ['Content-Type' => 'text/plain']);
+        $this->getParsedBody()->shouldBe(null);
+    }
 }

@@ -159,6 +159,10 @@ class Uri implements UriInterface
      */
     public function getPort(): ?int
     {
+        if (! $this->port) {
+            return null;
+        }
+
         $default = \array_key_exists($this->getScheme(), $this->defaultPorts)
             ? $this->defaultPorts[$this->getScheme()]
             : -1;
@@ -325,7 +329,9 @@ class Uri implements UriInterface
         $text .= $this->getAuthority() !== ''
             ? "//{$this->getAuthority()}"
             : '';
-        $text .= '/'. ltrim($this->getPath(), '/');
+        $text .= $this->getAuthority() !== ''
+            ? '/'. ltrim($this->getPath(), '/')
+            : $this->getPath();
         $text .= \strlen($this->query) > 0 ? "?$this->query" : '';
         $text .= \strlen($this->fragment) > 0 ? "#$this->fragment" : '';
         return $text;

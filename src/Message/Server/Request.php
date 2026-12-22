@@ -57,19 +57,35 @@ class Request extends HttpRequest implements ServerRequestInterface
     private array $attributes = [];
 
     /**
+     * @var bool Whether missing values are read from PHP's super-globals
+     */
+    private bool $usesGlobals = true;
+
+    /**
      * Creates an HTTP Server Request Message
      *
      * @param string|null              $method
      * @param string|UriInterface|null $target
      * @param string|StreamInterface   $body
      * @param array<string, string>    $headers
+     * @param array<string, mixed>|null $serverParams When given, the message has only the values
+     *     passed here, and nothing is read from PHP's super-globals.
      */
     public function __construct(
         ?string $method = null,
         UriInterface|string|null $target = null,
         string|StreamInterface|null $body = null,
-        array $headers = []
+        array $headers = [],
+        ?array $serverParams = null
     ) {
+        if ($serverParams !== null) {
+            $this->usesGlobals = false;
+            $this->server = $serverParams;
+            $this->uploadedFiles = [];
+            parent::__construct($method ?? 'GET', $target, $body ?? '', $headers);
+            return;
+        }
+
         $method = null === $method
             ? $this->getServerParams()['REQUEST_METHOD']
             : $method;
@@ -95,7 +111,7 @@ class Request extends HttpRequest implements ServerRequestInterface
      */
     public function getServerParams(): array
     {
-        if (! $this->server) {
+        if (! $this->server && $this->usesGlobals) {
             $this->server = $_SERVER;
         }
         return $this->server;
@@ -111,7 +127,7 @@ class Request extends HttpRequest implements ServerRequestInterface
      */
     public function getCookieParams(): array
     {
-        if (! $this->cookies) {
+        if (! $this->cookies && $this->usesGlobals) {
             $this->cookies = $_COOKIE;
         }
         return $this->cookies;
@@ -207,7 +223,7 @@ class Request extends HttpRequest implements ServerRequestInterface
     {
         $uri = new Uri('https://example.org' .$this->getRequestTarget());
         parse_str($uri->getQuery(), $params);
-        return array_merge($_GET, $params);
+        return $this->usesGlobals ? array_merge($_GET, $params) : $params;
     }
 
     /**
@@ -278,7 +294,9 @@ class Request extends HttpRequest implements ServerRequestInterface
     {
         if (! $this->parsedBody) {
             $parser = new BodyParser($this->getHeaderLine('Content-Type'));
-            $this->parsedBody = $parser->parse($this->getBody());
+            $parsed = $parser->parse($this->getBody());
+            // Without a parser for the content type, the body comes back as plain text.
+            $this->parsedBody = \is_array($parsed) || \is_object($parsed) ? $parsed : null;
         }
         return $this->parsedBody;
     }
